@@ -79,6 +79,12 @@
       },
       "battery_level": {
         "name": "Battery level"
+      },
+      "zigbee_setpoint": {
+        "name": "Setpoint"
+      },
+      "zigbee_lqi": {
+        "name": "Link quality"
       }
     },
     "number": {

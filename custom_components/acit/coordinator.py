@@ -17,6 +17,7 @@ from .const import (
     DOMAIN,
     RPC_ENDPOINT,
     RPC_METHOD_ENERGY_GET_STATUS,
+    RPC_METHOD_GATEWAY_GET_DEVICES,
     RPC_METHOD_GET_CONFIG,
     RPC_METHOD_GET_STATUS,
     RPC_METHOD_SET_MODE,
@@ -30,6 +31,17 @@ from .const import (
 from .models import MODEL_CONFIGS, ACITModel, ACITModelConfig, get_model_config
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def zigbee_key(ieee: Any) -> str | None:
+    """Normalize a Zigbee IEEE address ("a4:c1:38:...") to 16 lower-case hex digits."""
+    if not isinstance(ieee, str):
+        return None
+    key = ieee.replace(":", "").replace("-", "").strip().lower()
+    if len(key) != 16 or any(c not in "0123456789abcdef" for c in key):
+        return None
+    return key
+
 
 # Fields of the thermal state (Thermostat.GetStatus, and NotifyStatus on a heater).
 _THERMAL_FIELDS: tuple[str, ...] = (
@@ -100,6 +112,8 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
             "energy_import": None,
             "energy_export": None,
             "battery_level": None,
+            # Zigbee devices of a gateway, keyed by IEEE address without separators.
+            "zigbee": {},
             "available": False,
             "ota": {
                 "update_available": False,
@@ -117,6 +131,11 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
         """Return device information."""
         return self._device_info
 
+    @property
+    def profile(self) -> ACITModelConfig:
+        """Profile of the announced model, resolved at setup."""
+        return self._profile
+
     async def async_config_entry_first_refresh(self) -> None:
         """First refresh during setup."""
         # Create HTTP session
@@ -128,8 +147,11 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
         # Check for available OTA updates
         await self.async_check_ota_update()
 
-        # Start WebSocket
-        self._ws_task = self.hass.async_create_task(self._async_websocket_loop())
+        # Start the WebSocket -- only on a device that pushes its state. While the
+        # socket is open, polling stops; on a device that never notifies, that would
+        # freeze every value at the first read.
+        if self._profile.pushes_state:
+            self._ws_task = self.hass.async_create_task(self._async_websocket_loop())
 
         # First data refresh
         await super().async_config_entry_first_refresh()
@@ -323,6 +345,9 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
             if self._profile.supports_energy:
                 energy = await self._async_rpc_call(RPC_METHOD_ENERGY_GET_STATUS)
                 self._store_energy(energy)
+            if self._profile.supports_gateway:
+                gateway = await self._async_rpc_call(RPC_METHOD_GATEWAY_GET_DEVICES)
+                self._store_zigbee(gateway)
             self.data["available"] = True
 
             # Check OTA status
@@ -368,6 +393,19 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
         """Copy the energy fields."""
         for key in _ENERGY_FIELDS:
             self.data[key] = payload.get(key)
+
+    def _store_zigbee(self, payload: dict[str, Any]) -> None:
+        """Copy the gateway's Zigbee devices, keyed by IEEE address.
+
+        A device missing from the answer is dropped: its entities then read as
+        unavailable rather than showing the last value forever.
+        """
+        devices: dict[str, dict[str, Any]] = {}
+        for device in payload.get("devices") or []:
+            ieee = zigbee_key(device.get("ieee"))
+            if ieee:
+                devices[ieee] = device
+        self.data["zigbee"] = devices
 
     def _store_mode(self, payload: dict[str, Any]) -> None:
         """Copy the operating-mode fields out of a status payload.

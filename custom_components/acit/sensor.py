@@ -28,6 +28,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .coordinator import ACITThermACECCoordinator
 from .models import ACITFeature, get_model_name
+from .zigbee import ACITZigbeeEntity, async_setup_zigbee_entities
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -145,6 +146,70 @@ SENSORS: tuple[ACITSensorEntityDescription, ...] = (
 )
 
 
+@dataclass(frozen=True, kw_only=True)
+class ACITZigbeeSensorEntityDescription(SensorEntityDescription):
+    """Describes a value of a Zigbee device behind a gateway."""
+
+    exists_fn: Callable[[dict[str, Any]], bool]
+    value_fn: Callable[[dict[str, Any]], StateType]
+
+
+# Values of the Zigbee devices of a gateway (Gateway.GetDevices). Each one is
+# created only for a device that reports it: a contact gets no temperature.
+ZIGBEE_SENSORS: tuple[ACITZigbeeSensorEntityDescription, ...] = (
+    ACITZigbeeSensorEntityDescription(
+        key="temperature",
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        exists_fn=lambda device: "temperature" in device,
+        value_fn=lambda device: device.get("temperature"),
+    ),
+    ACITZigbeeSensorEntityDescription(
+        key="humidity",
+        native_unit_of_measurement=PERCENTAGE,
+        device_class=SensorDeviceClass.HUMIDITY,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        exists_fn=lambda device: "humidity" in device,
+        value_fn=lambda device: device.get("humidity"),
+    ),
+    ACITZigbeeSensorEntityDescription(
+        key="battery",
+        native_unit_of_measurement=PERCENTAGE,
+        device_class=SensorDeviceClass.BATTERY,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        suggested_display_precision=0,
+        exists_fn=lambda device: "battery" in device,
+        value_fn=lambda device: device.get("battery"),
+    ),
+    # Setpoint of a Zigbee thermostat (Aqara W100), read-only at this stage.
+    ACITZigbeeSensorEntityDescription(
+        key="setpoint",
+        translation_key="zigbee_setpoint",
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        exists_fn=lambda device: "setpoint" in device,
+        value_fn=lambda device: device.get("setpoint"),
+    ),
+    # Link quality as the gateway received the last frame: diagnosing a probe that
+    # drops out, hidden by default.
+    ACITZigbeeSensorEntityDescription(
+        key="lqi",
+        translation_key="zigbee_lqi",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        exists_fn=lambda device: "lqi" in device,
+        value_fn=lambda device: device.get("lqi"),
+    ),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -178,6 +243,23 @@ async def async_setup_entry(
             entities.append(ACITSensorEntity(coordinator, entry, description))
 
     async_add_entities(entities)
+
+    if coordinator.profile.supports_gateway:
+        async_setup_zigbee_entities(
+            coordinator, entry, async_add_entities, ZIGBEE_SENSORS, ACITZigbeeSensorEntity
+        )
+
+
+class ACITZigbeeSensorEntity(ACITZigbeeEntity, SensorEntity):
+    """A value of a Zigbee device behind a gateway."""
+
+    entity_description: ACITZigbeeSensorEntityDescription
+
+    @property
+    def native_value(self) -> StateType:
+        """Return the value; None (unknown) until the device has reported it."""
+        device = self.zigbee_device
+        return None if device is None else self.entity_description.value_fn(device)
 
 
 class ACITSensorEntity(CoordinatorEntity, SensorEntity):

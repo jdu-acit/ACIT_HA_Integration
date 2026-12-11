@@ -33,6 +33,10 @@ RPC_METHOD_REQUEST_TOKEN: Final = "System.RequestToken"
 # one instead of Thermostat.GetStatus, which it rejects with -32601.
 RPC_METHOD_ENERGY_GET_STATUS: Final = "Energy.GetStatus"
 
+# The Zigbee devices of a gateway (the GW), read-only. A field the gateway does not
+# know is absent: a contact not heard since the gateway started is not "closed".
+RPC_METHOD_GATEWAY_GET_DEVICES: Final = "Gateway.GetDevices"
+
 # JSON-RPC Methods - OTA
 RPC_METHOD_CHECK_UPDATE: Final = "System.CheckUpdate"
 RPC_METHOD_START_OTA: Final = "System.StartOTA"

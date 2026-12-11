@@ -22,6 +22,7 @@ class ACITModel(StrEnum):
     NOS = "NOS_ThermACEC"
     A2 = "A2_ThermACEC"
     EMS = "EMS_ThermACEC"
+    GW = "GW_ThermACEC"
     ACCUBLOC = "AccuBloc_ThermACEC"
     PREHEATER = "PreHeater_ThermACEC"
     UNKNOWN = "Unknown"
@@ -49,6 +50,9 @@ class ACITFeature(StrEnum):
     RELAY_CONTROL = "relay_control"
     LOAD_SHEDDING = "load_shedding"
 
+    # Gateway (GW): the Zigbee devices it coordinates
+    ZIGBEE_DEVICES = "zigbee_devices"
+
 
 @dataclass
 class ACITModelConfig:
@@ -66,6 +70,15 @@ class ACITModelConfig:
     # and go stale, and an entity that reports a fan on a fanless device is
     # worse than a missing entity.
     unsupported_features: list[ACITFeature] = field(default_factory=list)
+
+    # A gateway: its state is the list of Zigbee devices it coordinates
+    # (Gateway.GetDevices), each one shown as a device of its own.
+    supports_gateway: bool = False
+
+    # Whether the device pushes its state over the WebSocket (NotifyStatus). One
+    # that does not is polled: while the socket is open the coordinator stops
+    # polling, so opening it on a silent device would freeze every value.
+    pushes_state: bool = True
 
 
 # Model configurations
@@ -153,6 +166,19 @@ MODEL_CONFIGS: dict[str, ACITModelConfig] = {
             ACITFeature.RELAY_CONTROL,
         ],
         icon="mdi:lightning-bolt",
+    ),
+    # Zigbee gateway: no heating, no metering. What it brings are the sensors it
+    # coordinates -- temperature probes, window contacts. It does not push its
+    # state yet, so it is polled.
+    ACITModel.GW: ACITModelConfig(
+        model=ACITModel.GW,
+        name="GW-ThermACEC",
+        supports_climate=False,
+        supports_energy=False,
+        default_features=[ACITFeature.ZIGBEE_DEVICES],
+        icon="mdi:zigbee",
+        supports_gateway=True,
+        pushes_state=False,
     ),
     # Unknown hardware: claim nothing beyond what every ACIT device reports.
     # Anything more would be a guess, and a guess is what produced ghost fan
