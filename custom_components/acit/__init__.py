@@ -33,6 +33,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Initialize the connection
     await coordinator.async_config_entry_first_refresh()
+    _detach_placeholder_device(hass, entry)
 
     # Store the coordinator
     hass.data.setdefault(DOMAIN, {})
@@ -87,6 +88,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     _LOGGER.info("ACIT ThermACEC integration set up successfully")
     return True
+
+
+def _detach_placeholder_device(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Drop the placeholder device earlier versions left when a setup got no answer.
+
+    Without its configuration, a device used to be registered under the empty
+    identifier (DOMAIN, ""), next to the real one and with guessed entities -- and
+    every entry in the same case shared it. The entry is detached from it: Home
+    Assistant removes the entry's entities on it, and the device once no entry is
+    left.
+    """
+    registry = dr.async_get(hass)
+    for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
+        if (DOMAIN, "") in device.identifiers:
+            _LOGGER.info("Detaching %s from its placeholder device", entry.title)
+            registry.async_update_device(
+                device.id, remove_config_entry_id=entry.entry_id
+            )
 
 
 def _adopt_display_name(

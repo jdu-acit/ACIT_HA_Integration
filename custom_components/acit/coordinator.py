@@ -13,6 +13,7 @@ import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_TOKEN
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
@@ -276,17 +277,16 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
             }
             _LOGGER.info(f"Device configuration: {self._device_info}")
         except UpdateFailed as err:
-            _LOGGER.error(f"Error retrieving device configuration: {err}")
-            # Use default values
-            self._device_info = {
-                "model": "",
-                "version": "Unavailable",
-                "manufacturer": "ACIT",
-                "mac_address": "",
-                "min_temp": 5,
-                "max_temp": 35,
-                "features": [],
-            }
+            # Without its configuration the device has no model and no MAC: going on
+            # gave it a guessed profile and registered it under the empty identifier
+            # ("", shared by every device in the same case), a ghost device next to
+            # the real one. A device that is off or unreachable when Home Assistant
+            # starts is the ordinary case: retry the setup later instead.
+            await self._session.close()
+            self._session = None
+            raise ConfigEntryNotReady(
+                f"No configuration from {self._host}: {err}"
+            ) from err
 
         self._profile = get_model_config(self._device_info.get("model", ""))
 
