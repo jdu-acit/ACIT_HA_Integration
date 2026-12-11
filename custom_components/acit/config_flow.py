@@ -23,7 +23,7 @@ from .const import (
     RPC_METHOD_REQUEST_TOKEN,
     RPC_TIMEOUT,
 )
-from .models import get_model_name
+from .models import device_display_name, get_model_name
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -257,13 +257,18 @@ class ACITThermaControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         port = discovery_info.port or DEFAULT_PORT
         hostname = discovery_info.hostname
 
-        # Extract device name from hostname
-        device_name = hostname.replace(".local.", "").replace("_", " ").title()
-
         # The mDNS TXT record carries the product identifier (model=NOS_ThermACEC,
         # ACCU_ThermACEC, ...). Use it rather than assuming a product.
         properties = discovery_info.properties or {}
         self._model = properties.get("model") or ""
+
+        # The hostname is acit-<product>-<mac>.local. : the product comes from the TXT
+        # record, with its own casing, and the MAC from the hostname's last part.
+        bare_hostname = hostname.removesuffix(".").removesuffix(".local")
+        device_name = (
+            device_display_name(self._model, bare_hostname.rsplit("-", 1)[-1])
+            or bare_hostname
+        )
 
         self._host = host
         self._port = port

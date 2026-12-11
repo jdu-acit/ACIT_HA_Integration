@@ -251,6 +251,35 @@ def get_model_name(model_name: str | None) -> str:
     return model.value.replace("_", "-")
 
 
+def device_display_name(model_name: str | None, mac: str | None) -> str | None:
+    """Name a device the way the range writes it: ``ACIT-ACCU-ThermACEC-206ef109787c``.
+
+    The product part keeps the casing the firmware announces (``ACCU_ThermACEC``),
+    with dashes for underscores; the MAC stays in lower case, as in the device's own
+    hostname and ``device_name``. Returns None when either part is missing or the MAC
+    is not one, so the caller keeps its own fallback.
+
+    Deriving the name from the hostname with ``str.title()`` turned it into
+    "Acit-Accu-Thermacec-206Ef109787C": title() capitalizes every letter that follows
+    a dash or a digit.
+    """
+    if not model_name or not mac:
+        return None
+    mac_hex = mac.replace(":", "").replace("-", "").strip().lower()
+    if len(mac_hex) != 12 or any(c not in "0123456789abcdef" for c in mac_hex):
+        return None
+    return f"ACIT-{model_name.strip().replace('_', '-')}-{mac_hex}"
+
+
+def legacy_display_name(name: str) -> str:
+    """The name earlier versions derived for the same device (hostname + title()).
+
+    Used to recognize an entry still carrying the generated name -- as opposed to
+    one the user typed -- so that only the former is renamed.
+    """
+    return name.lower().title()
+
+
 def get_supported_features(device_info: dict[str, Any]) -> list[ACITFeature]:
     """Determine the features supported by a device."""
     model_config = get_model_config(device_info.get("model", ""))
