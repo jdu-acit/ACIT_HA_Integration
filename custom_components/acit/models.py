@@ -289,12 +289,50 @@ def device_display_name(model_name: str | None, mac: str | None) -> str | None:
     "Acit-Accu-Thermacec-206Ef109787C": title() capitalizes every letter that follows
     a dash or a digit.
     """
-    if not model_name or not mac:
-        return None
-    mac_hex = mac.replace(":", "").replace("-", "").strip().lower()
-    if len(mac_hex) != 12 or any(c not in "0123456789abcdef" for c in mac_hex):
+    if not model_name or (mac_hex := _mac_digits(mac)) is None:
         return None
     return f"ACIT-{model_name.strip().replace('_', '-')}-{mac_hex}"
+
+
+def _mac_digits(mac: str | None) -> str | None:
+    """The twelve lower-case hex digits of a MAC address, or None if it is not one."""
+    if not mac:
+        return None
+    digits = mac.replace(":", "").replace("-", "").strip().lower()
+    if len(digits) != 12 or any(c not in "0123456789abcdef" for c in digits):
+        return None
+    return digits
+
+
+def normalize_mac(mac: str | None) -> str | None:
+    """A MAC in the form config entries carry as unique ID: ``20:6e:f1:09:78:5c``.
+
+    It is the form ``Thermostat.GetConfig`` reports (lower case, colons), which the
+    pairing step has always stored as is: entries created so far match it without
+    any migration. Returns None when ``mac`` is not a MAC address.
+    """
+    if (digits := _mac_digits(mac)) is None:
+        return None
+    return ":".join(digits[i : i + 2] for i in range(0, 12, 2))
+
+
+def mac_from_hostname(hostname: str | None) -> str | None:
+    """The MAC an ACIT device carries in its mDNS hostname, normalized.
+
+    The firmware names itself ``<prefix>-<mac>`` after its Wi-Fi station MAC, the
+    very one ``Thermostat.GetConfig`` reports::
+
+        acit-accu-thermacec-206ef109785c.local.  ->  20:6e:f1:09:78:5c
+
+    Earlier prefixes (``acit-thermacec-``, ``thermacec-``) carry the full MAC too.
+    The first firmwares announced ``Thermacec-<last three bytes>``, which is not a
+    MAC: None is returned then, as for any hostname without one, so that the caller
+    keeps its own fallback.
+    """
+    if not hostname:
+        return None
+    label = hostname.strip().split(".", 1)[0]
+    return normalize_mac(label.rsplit("-", 1)[-1])
 
 
 def legacy_display_name(name: str) -> str:

@@ -23,7 +23,12 @@ from .const import (
     RPC_METHOD_REQUEST_TOKEN,
     RPC_TIMEOUT,
 )
-from .models import device_display_name, get_model_name
+from .models import (
+    device_display_name,
+    get_model_name,
+    mac_from_hostname,
+    normalize_mac,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -170,8 +175,12 @@ class ACITThermaControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 _LOGGER.exception("Unexpected error during validation")
                 errors["base"] = "unknown"
             else:
-                mac_address = info.get("mac_address", self._host)
-                await self.async_set_unique_id(mac_address)
+                # The user asked for this device: a pending discovery of it must not
+                # block them, Home Assistant aborts it once this entry is created.
+                await self.async_set_unique_id(
+                    self._entry_unique_id(info.get("mac_address")),
+                    raise_on_progress=False,
+                )
                 self._abort_if_unique_id_configured()
 
                 user_input["device_name"] = self._name
@@ -212,12 +221,37 @@ class ACITThermaControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 except Exception:
                     errors["base"] = "cannot_connect"
                 else:
-                    mac_address = info.get("mac_address", self._host)
-                    await self.async_set_unique_id(mac_address)
+                    # The device has just handed out a token: finish here rather than
+                    # abort because another flow for it is pending.
+                    await self.async_set_unique_id(
+                        self._entry_unique_id(info.get("mac_address")),
+                        raise_on_progress=False,
+                    )
                     self._abort_if_unique_id_configured()
                     return self.async_create_entry(title=info["title"], data=data)
 
         return self.async_show_form(step_id="authorize", errors=errors)
+
+    def _entry_unique_id(self, reported_mac: str | None) -> str:
+        """Unique ID of the entry: the MAC the device reports, in discovery's form.
+
+        Discovery reads the same MAC from the hostname; both must agree for a
+        configured device to be recognized when it is announced again.
+        """
+        mac = normalize_mac(reported_mac)
+        if mac is None:
+            # No usable MAC: keep what discovery used, else the address.
+            return self.unique_id or self._host
+        announced = normalize_mac(self.unique_id)
+        if announced is not None and announced != mac:
+            _LOGGER.warning(
+                "Device at %s reports MAC %s but announces %s in its hostname: "
+                "discovery will keep offering it",
+                self._host,
+                mac,
+                announced,
+            )
+        return mac
 
     async def async_step_reauth(
         self, entry_data: dict[str, Any]
@@ -264,19 +298,27 @@ class ACITThermaControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         # The hostname is acit-<product>-<mac>.local. : the product comes from the TXT
         # record, with its own casing, and the MAC from the hostname's last part.
+        mac = mac_from_hostname(hostname)
         bare_hostname = hostname.removesuffix(".").removesuffix(".local")
-        device_name = (
-            device_display_name(self._model, bare_hostname.rsplit("-", 1)[-1])
-            or bare_hostname
-        )
+        device_name = device_display_name(self._model, mac) or bare_hostname
 
         self._host = host
         self._port = port
         self._name = device_name
 
-        # Use host as a temporary unique_id until we can read the MAC after pairing
-        await self.async_set_unique_id(host)
-        self._abort_if_unique_id_configured()
+        if mac is not None:
+            # The unique ID the pairing step stores, known before pairing: a device
+            # already configured is recognized, and its entry follows a new address
+            # (Home Assistant reloads it when the address changed).
+            await self.async_set_unique_id(mac)
+            self._abort_if_unique_id_configured(
+                updates={CONF_HOST: host, CONF_PORT: port}
+            )
+        else:
+            # No MAC in the hostname: the address stands in until pairing reads the
+            # MAC from the device.
+            await self.async_set_unique_id(host)
+            self._abort_if_unique_id_configured()
 
         self.context["title_placeholders"] = {"name": device_name}
 
