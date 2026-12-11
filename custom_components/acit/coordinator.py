@@ -150,8 +150,16 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
         # Start the WebSocket -- only on a device that pushes its state. While the
         # socket is open, polling stops; on a device that never notifies, that would
         # freeze every value at the first read.
+        # A background task, not hass.async_create_task: the loop never returns, and
+        # Home Assistant waits for every ordinary task before declaring start-up done
+        # ("Setup timed out for bootstrap waiting on _async_websocket_loop"). A task
+        # attached to the entry is also cancelled on unload and on shutdown.
         if self._profile.pushes_state:
-            self._ws_task = self.hass.async_create_task(self._async_websocket_loop())
+            self._ws_task = self.entry.async_create_background_task(
+                self.hass,
+                self._async_websocket_loop(),
+                f"{DOMAIN}_websocket_{self._host}",
+            )
 
         # First data refresh
         await super().async_config_entry_first_refresh()
