@@ -274,10 +274,21 @@ class ACITThermaControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if token is None:
                 errors["base"] = "authorization_failed"
             else:
-                return self.async_update_reload_and_abort(
-                    self._get_reauth_entry(),
-                    data_updates={CONF_TOKEN: token},
+                # Written with what Home Assistant 2024.1 offers (hacs.json): the
+                # helpers async_update_reload_and_abort / _get_reauth_entry and their
+                # data_updates argument came later, and raised AttributeError there
+                # once the device had already handed out its new token.
+                entry = self.hass.config_entries.async_get_entry(
+                    self.context["entry_id"]
                 )
+                if entry is not None:
+                    self.hass.config_entries.async_update_entry(
+                        entry, data={**entry.data, CONF_TOKEN: token}
+                    )
+                    self.hass.async_create_task(
+                        self.hass.config_entries.async_reload(entry.entry_id)
+                    )
+                return self.async_abort(reason="reauth_successful")
 
         return self.async_show_form(step_id="reauth_confirm", errors=errors)
 
