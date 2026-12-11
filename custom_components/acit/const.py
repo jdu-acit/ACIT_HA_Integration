@@ -29,6 +29,9 @@ RPC_METHOD_SET_TARGET_TEMP: Final = "Thermostat.SetTargetTemp"
 RPC_METHOD_SET_MODE: Final = "Thermostat.SetMode"
 RPC_METHOD_SYSTEM_REBOOT: Final = "System.Reboot"
 RPC_METHOD_REQUEST_TOKEN: Final = "System.RequestToken"
+# State of an energy manager (the EMS): it has no thermostat, so it answers this
+# one instead of Thermostat.GetStatus, which it rejects with -32601.
+RPC_METHOD_ENERGY_GET_STATUS: Final = "Energy.GetStatus"
 
 # JSON-RPC Methods - OTA
 RPC_METHOD_CHECK_UPDATE: Final = "System.CheckUpdate"

@@ -16,6 +16,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import (
     DOMAIN,
     RPC_ENDPOINT,
+    RPC_METHOD_ENERGY_GET_STATUS,
     RPC_METHOD_GET_CONFIG,
     RPC_METHOD_GET_STATUS,
     RPC_METHOD_SET_MODE,
@@ -26,8 +27,28 @@ from .const import (
     WS_NOTIFY_STATUS,
     WS_RECONNECT_DELAY,
 )
+from .models import MODEL_CONFIGS, ACITModel, ACITModelConfig, get_model_config
 
 _LOGGER = logging.getLogger(__name__)
+
+# Fields of the thermal state (Thermostat.GetStatus, and NotifyStatus on a heater).
+_THERMAL_FIELDS: tuple[str, ...] = (
+    "temperature",
+    "target_temperature",
+    "heater_level",
+    "fan_speed",
+    "core_charge_pct",
+)
+
+# Fields of the energy state (Energy.GetStatus, and NotifyStatus on the EMS). The
+# firmware omits a field it cannot measure -- a NaN is not sent as 0 -- so a missing
+# one is stored as None and its sensor reads "unknown" rather than a false zero.
+_ENERGY_FIELDS: tuple[str, ...] = (
+    "power",
+    "energy_import",
+    "energy_export",
+    "battery_level",
+)
 
 
 class ACITThermACECCoordinator(DataUpdateCoordinator):
@@ -58,6 +79,12 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
         # Device info
         self._device_info: dict[str, Any] = {}
 
+        # Profile of the announced model, resolved once from Thermostat.GetConfig:
+        # it decides which state method is polled and which notification fields are
+        # read. Resolving it on every poll would repeat the unknown-model warning
+        # every 30 s.
+        self._profile: ACITModelConfig = MODEL_CONFIGS[ACITModel.UNKNOWN]
+
         # Consecutive error counter
         self._consecutive_errors = 0
         self._max_consecutive_errors = 3  # Max errors before marking as unavailable
@@ -69,6 +96,10 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
             "heater_level": None,
             "fan_speed": None,
             "core_charge_pct": None,
+            "power": None,
+            "energy_import": None,
+            "energy_export": None,
+            "battery_level": None,
             "available": False,
             "ota": {
                 "update_available": False,
@@ -197,6 +228,8 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
                 "features": [],
             }
 
+        self._profile = get_model_config(self._device_info.get("model", ""))
+
     async def _async_websocket_loop(self) -> None:
         """WebSocket connection loop."""
         while True:
@@ -261,13 +294,9 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
                 params = data.get("params", {})
                 _LOGGER.debug(f"Notification received: {params}")
 
-                # Update data
-                self.data["temperature"] = params.get("temperature")
-                self.data["target_temperature"] = params.get("target_temperature")
-                self.data["heater_level"] = params.get("heater_level")
-                self.data["fan_speed"] = params.get("fan_speed")
-                self.data["core_charge_pct"] = params.get("core_charge_pct")
-                self._store_mode(params)
+                # The notification carries the same payload as the product's own
+                # state method, so it is read along the same axes.
+                self._store_state(params)
                 self.data["available"] = True
 
                 # Notify entities
@@ -284,16 +313,16 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
             await self.async_get_ota_status()
             return self.data
 
-        # Otherwise, fetch data via RPC
+        # Otherwise, fetch data via RPC. Each axis has its own method: asking an
+        # EMS for Thermostat.GetStatus only ever returned -32601, which left it
+        # unavailable with no energy sensor at all.
         try:
-            status = await self._async_rpc_call(RPC_METHOD_GET_STATUS)
-
-            self.data["temperature"] = status.get("temperature")
-            self.data["target_temperature"] = status.get("target_temperature")
-            self.data["heater_level"] = status.get("heater_level")
-            self.data["fan_speed"] = status.get("fan_speed")
-            self.data["core_charge_pct"] = status.get("core_charge_pct")
-            self._store_mode(status)
+            if self._profile.supports_climate:
+                status = await self._async_rpc_call(RPC_METHOD_GET_STATUS)
+                self._store_thermal(status)
+            if self._profile.supports_energy:
+                energy = await self._async_rpc_call(RPC_METHOD_ENERGY_GET_STATUS)
+                self._store_energy(energy)
             self.data["available"] = True
 
             # Check OTA status
@@ -317,6 +346,28 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
         except UpdateFailed as err:
             _LOGGER.error(f"Error changing target temperature: {err}")
             raise
+
+    def _store_state(self, payload: dict[str, Any]) -> None:
+        """Copy a full state payload, along the axes the model has.
+
+        A device that has both (none yet) would carry both sets of fields in one
+        notification, hence two independent tests rather than an either/or.
+        """
+        if self._profile.supports_climate:
+            self._store_thermal(payload)
+        if self._profile.supports_energy:
+            self._store_energy(payload)
+
+    def _store_thermal(self, payload: dict[str, Any]) -> None:
+        """Copy the thermal fields, operating mode included."""
+        for key in _THERMAL_FIELDS:
+            self.data[key] = payload.get(key)
+        self._store_mode(payload)
+
+    def _store_energy(self, payload: dict[str, Any]) -> None:
+        """Copy the energy fields."""
+        for key in _ENERGY_FIELDS:
+            self.data[key] = payload.get(key)
 
     def _store_mode(self, payload: dict[str, Any]) -> None:
         """Copy the operating-mode fields out of a status payload.
