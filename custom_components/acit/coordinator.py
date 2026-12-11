@@ -55,11 +55,22 @@ _THERMAL_FIELDS: tuple[str, ...] = (
 # Fields of the energy state (Energy.GetStatus, and NotifyStatus on the EMS). The
 # firmware omits a field it cannot measure -- a NaN is not sent as 0 -- so a missing
 # one is stored as None and its sensor reads "unknown" rather than a false zero.
+#
+# The last three are the energy balance of the EMS (energy_manager_get_global_data),
+# summed by flow role rather than read from one meter: production counts producers,
+# battery discharge and vehicle-to-home; consumption counts consumers, battery charge
+# and vehicle charging; self-consumption is production minus grid export, floored at
+# 0. Since jdu-acit/ACIT_EMS_ThermACEC#17 each one is left out unless an enabled flow
+# of its role is measured; older EMS firmware sends 0 instead, so on those a 0 may
+# mean "nothing to measure" rather than a measured zero.
 _ENERGY_FIELDS: tuple[str, ...] = (
     "power",
     "energy_import",
     "energy_export",
     "battery_level",
+    "production_w",
+    "consumption_w",
+    "self_consumption_w",
 )
 
 
@@ -112,6 +123,9 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
             "energy_import": None,
             "energy_export": None,
             "battery_level": None,
+            "production_w": None,
+            "consumption_w": None,
+            "self_consumption_w": None,
             # Zigbee devices of a gateway, keyed by IEEE address without separators.
             "zigbee": {},
             "available": False,

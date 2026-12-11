@@ -80,6 +80,15 @@
       "battery_level": {
         "name": "Battery level"
       },
+      "production_w": {
+        "name": "Production"
+      },
+      "consumption_w": {
+        "name": "Consumption"
+      },
+      "self_consumption_w": {
+        "name": "Self-consumption"
+      },
       "zigbee_setpoint": {
         "name": "Setpoint"
       },

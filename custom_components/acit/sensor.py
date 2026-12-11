@@ -143,6 +143,43 @@ SENSORS: tuple[ACITSensorEntityDescription, ...] = (
         value_fn=lambda data: data.get("battery_level"),
         required_feature=ACITFeature.BATTERY,
     ),
+    # Energy balance (EMS). The firmware announces no feature of its own for it:
+    # these are instantaneous powers of the same energy manager, hence
+    # power_monitoring. Not `solar`: the EMS never announces it, and production
+    # also counts battery discharge and vehicle-to-home, so it is not PV alone.
+    ACITSensorEntityDescription(
+        key="production_w",
+        translation_key="production_w",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        exists_fn=lambda data: data.get("production_w") is not None,
+        value_fn=lambda data: data.get("production_w"),
+        required_feature=ACITFeature.POWER_MONITORING,
+    ),
+    ACITSensorEntityDescription(
+        key="consumption_w",
+        translation_key="consumption_w",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        exists_fn=lambda data: data.get("consumption_w") is not None,
+        value_fn=lambda data: data.get("consumption_w"),
+        required_feature=ACITFeature.POWER_MONITORING,
+    ),
+    ACITSensorEntityDescription(
+        key="self_consumption_w",
+        translation_key="self_consumption_w",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        exists_fn=lambda data: data.get("self_consumption_w") is not None,
+        value_fn=lambda data: data.get("self_consumption_w"),
+        required_feature=ACITFeature.POWER_MONITORING,
+    ),
 )
 
 
