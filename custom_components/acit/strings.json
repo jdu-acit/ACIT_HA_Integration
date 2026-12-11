@@ -52,6 +52,67 @@
       "reauth_successful": "Device paired again"
     }
   },
+  "entity": {
+    "sensor": {
+      "temperature": {
+        "name": "Temperature"
+      },
+      "target_temperature": {
+        "name": "Target temperature"
+      },
+      "heater_level": {
+        "name": "Heater level"
+      },
+      "fan_speed": {
+        "name": "Fan speed"
+      },
+      "core_charge_pct": {
+        "name": "Core charge"
+      },
+      "power": {
+        "name": "Power"
+      },
+      "energy_import": {
+        "name": "Energy import"
+      },
+      "energy_export": {
+        "name": "Energy export"
+      },
+      "battery_level": {
+        "name": "Battery level"
+      },
+      "production_w": {
+        "name": "Production"
+      },
+      "consumption_w": {
+        "name": "Consumption"
+      },
+      "self_consumption_w": {
+        "name": "Self-consumption"
+      },
+      "zigbee_setpoint": {
+        "name": "Setpoint"
+      },
+      "zigbee_lqi": {
+        "name": "Link quality"
+      }
+    },
+    "number": {
+      "target_temperature_setpoint": {
+        "name": "Target temperature setpoint"
+      }
+    },
+    "climate": {
+      "thermacec": {
+        "name": "Thermostat"
+      }
+    },
+    "update": {
+      "firmware": {
+        "name": "Firmware"
+      }
+    }
+  },
   "services": {
     "check_update": {
       "name": "Check for updates",
