@@ -76,8 +76,9 @@ class ACITModelConfig:
     supports_gateway: bool = False
 
     # Whether the device pushes its state over the WebSocket (NotifyStatus). One
-    # that does not is polled: while the socket is open the coordinator stops
-    # polling, so opening it on a silent device would freeze every value.
+    # that does not is polled: while the socket is open the coordinator polls only
+    # every WS_STATE_MAX_AGE, so opening it on a silent device would leave every
+    # value staler.
     pushes_state: bool = True
 
 

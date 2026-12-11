@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -26,7 +28,12 @@ from .const import (
     UPDATE_INTERVAL,
     WS_ENDPOINT,
     WS_NOTIFY_STATUS,
+    WS_PING_INTERVAL,
     WS_RECONNECT_DELAY,
+    WS_RECONNECT_MAX_DELAY,
+    WS_STATE_MAX_AGE,
+    WS_SUSPECT_WINDOW,
+    WS_TRUST_AGE,
 )
 from .models import MODEL_CONFIGS, ACITModel, ACITModelConfig, get_model_config
 
@@ -98,6 +105,13 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._ws_task: asyncio.Task | None = None
         self._ws_connected = False
+        # Set once a notification arrived on a socket WS_TRUST_AGE old: from then
+        # on a lost socket is always reopened (see _async_websocket_loop).
+        self._ws_trusted = False
+        # Failed attempts to open the socket since the last one that opened.
+        self._ws_failures = 0
+        # When the last full state arrived, by RPC or notification (monotonic).
+        self._last_state_at: float | None = None
 
         # Device info
         self._device_info: dict[str, Any] = {}
@@ -108,9 +122,11 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
         # every 30 s.
         self._profile: ACITModelConfig = MODEL_CONFIGS[ACITModel.UNKNOWN]
 
-        # Consecutive error counter
+        # Consecutive failed state reads: one request lost on Wi-Fi is not an
+        # outage, three in a row are.
         self._consecutive_errors = 0
-        self._max_consecutive_errors = 3  # Max errors before marking as unavailable
+        self._max_consecutive_errors = 3
+        self._unavailable_logged = False
 
         # Device data
         self.data: dict[str, Any] = {
@@ -162,8 +178,8 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
         await self.async_check_ota_update()
 
         # Start the WebSocket -- only on a device that pushes its state. While the
-        # socket is open, polling stops; on a device that never notifies, that would
-        # freeze every value at the first read.
+        # socket is open, polling slows down to WS_STATE_MAX_AGE; on a device that
+        # never notifies, that would only make its values staler.
         # A background task, not hass.async_create_task: the loop never returns, and
         # Home Assistant waits for every ordinary task before declaring start-up done
         # ("Setup timed out for bootstrap waiting on _async_websocket_loop"). A task
@@ -275,112 +291,219 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
         self._profile = get_model_config(self._device_info.get("model", ""))
 
     async def _async_websocket_loop(self) -> None:
-        """WebSocket connection loop."""
+        """Keep the WebSocket open, and reopen it when it is lost.
+
+        A lost socket is reopened, except before the device has proved it can
+        carry one: until a notification has arrived on a socket WS_TRUST_AGE old,
+        a session that ends within WS_SUSPECT_WINDOW is not reopened, and the
+        entry carries on by RPC polling until it is reloaded. The EMS restarts
+        while sending its first notification (ACIT_EMS_ThermACEC#16); reopening
+        would restart it again, in a loop.
+
+        Lifetime alone cannot tell that case apart: the client sees no difference
+        between a device that restarted and one that closed the socket on purpose
+        (the HTTP server recycles its least recently used socket whenever a
+        browser opens the device's pages), and how long the loss took to show
+        depends on how long the device took to come back.
+        """
+        delay = WS_RECONNECT_DELAY
         while True:
             try:
-                await self._async_connect_websocket()
-            except asyncio.CancelledError:
-                _LOGGER.debug("WebSocket task cancelled")
-                break
-            except Exception as err:
-                _LOGGER.error(f"WebSocket error: {err}")
-                self._ws_connected = False
-                self.data["available"] = False
-                self.async_set_updated_data(self.data)
+                lifetime = await self._async_run_websocket()
+            except Exception:
+                # Raised before the socket opened: nothing was sent to the device.
+                _LOGGER.exception("WebSocket to %s failed", self._host)
+                lifetime = None
 
-            # Wait before reconnecting
-            _LOGGER.info(f"Reconnecting WebSocket in {WS_RECONNECT_DELAY}s...")
-            await asyncio.sleep(WS_RECONNECT_DELAY)
+            if lifetime is not None:
+                if not self._ws_trusted and lifetime < WS_SUSPECT_WINDOW:
+                    _LOGGER.warning(
+                        "WebSocket to %s ended %.0f s after it opened, before "
+                        "the device pushed anything: it is not reopened, the "
+                        "device is polled every %s s instead. Reload the entry "
+                        "to try again",
+                        self._host,
+                        lifetime,
+                        UPDATE_INTERVAL,
+                    )
+                    return
+                if lifetime >= WS_TRUST_AGE:
+                    delay = WS_RECONNECT_DELAY
+                _LOGGER.info(
+                    "WebSocket to %s lost after %.0f s, reopening it in %s s",
+                    self._host,
+                    lifetime,
+                    delay,
+                )
 
-    async def _async_connect_websocket(self) -> None:
-        """Connect to the WebSocket."""
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, WS_RECONNECT_MAX_DELAY)
+
+    async def _async_run_websocket(self) -> float | None:
+        """Run one WebSocket session until it ends.
+
+        Return how long the socket stayed open, or None if it could not be opened.
+        """
         if self._session is None:
-            return
+            return None
 
         token_param = f"?token={self._token}" if self._token else ""
         url = f"ws://{self._host}:{self._port}{WS_ENDPOINT}{token_param}"
-        _LOGGER.info(f"Connecting WebSocket to ws://{self._host}:{self._port}{WS_ENDPOINT}")
-
         try:
-            async with self._session.ws_connect(url) as ws:
-                self._ws = ws
-                self._ws_connected = True
-                self.data["available"] = True
-                self.async_set_updated_data(self.data)
+            async with asyncio.timeout(RPC_TIMEOUT):
+                ws = await self._session.ws_connect(url)
+        except (aiohttp.ClientError, OSError, TimeoutError) as err:
+            # Logged once per series: the device may stay away for hours. A refused
+            # handshake is reported by its status only: aiohttp's message quotes the
+            # URL, and the URL carries the token.
+            self._ws_failures += 1
+            log = _LOGGER.warning if self._ws_failures == 1 else _LOGGER.debug
+            if isinstance(err, aiohttp.ClientResponseError):
+                reason = f"HTTP {err.status}"
+            else:
+                reason = str(err) or type(err).__name__
+            log("WebSocket to %s could not be opened: %s", self._host, reason)
+            return None
 
-                _LOGGER.info("WebSocket connected")
-
-                # Listen for messages
-                async for msg in ws:
-                    if msg.type == aiohttp.WSMsgType.TEXT:
-                        await self._async_handle_ws_message(msg.data)
-                    elif msg.type == aiohttp.WSMsgType.ERROR:
-                        _LOGGER.error(f"WebSocket error: {ws.exception()}")
-                        break
-                    elif msg.type == aiohttp.WSMsgType.CLOSED:
-                        _LOGGER.warning("WebSocket closed")
-                        break
-
-        except aiohttp.ClientError as err:
-            _LOGGER.error(f"WebSocket connection error: {err}")
-            raise
+        opened_at = time.monotonic()
+        self._ws = ws
+        self._ws_connected = True
+        self._ws_failures = 0
+        _LOGGER.info("WebSocket connected to %s", self._host)
+        try:
+            await self._async_listen(ws, opened_at)
+        except Exception:
+            _LOGGER.exception("Unexpected error on the WebSocket to %s", self._host)
         finally:
             self._ws = None
             self._ws_connected = False
+            await ws.close()
+        return time.monotonic() - opened_at
+
+    async def _async_listen(
+        self, ws: aiohttp.ClientWebSocketResponse, opened_at: float
+    ) -> None:
+        """Read the socket until it closes, writing a probe into each silence.
+
+        A device that restarts or loses power sends nothing that would close the
+        socket: without a write from this side it stays open, silent, forever.
+        """
+        while True:
+            try:
+                msg = await ws.receive(timeout=WS_PING_INTERVAL)
+            except TimeoutError:
+                # Silence is normal, notifications only follow changes. The PING
+                # is empty: the firmware reads its header and drops it silently.
+                try:
+                    await ws.ping()
+                except (aiohttp.ClientError, ConnectionError) as err:
+                    _LOGGER.debug("WebSocket probe to %s failed: %s", self._host, err)
+                    return
+                continue
+
+            if msg.type == aiohttp.WSMsgType.TEXT:
+                age = time.monotonic() - opened_at
+                if not self._ws_trusted and age >= WS_TRUST_AGE:
+                    _LOGGER.debug("WebSocket to %s proved stable", self._host)
+                    self._ws_trusted = True
+                await self._async_handle_ws_message(msg.data)
+            elif msg.type in (
+                aiohttp.WSMsgType.CLOSE,
+                aiohttp.WSMsgType.CLOSING,
+                aiohttp.WSMsgType.CLOSED,
+                aiohttp.WSMsgType.ERROR,
+            ):
+                _LOGGER.debug("WebSocket to %s closed (%s)", self._host, msg.type.name)
+                return
 
     async def _async_handle_ws_message(self, message: str) -> None:
         """Handle a WebSocket message."""
         try:
             data = json.loads(message)
-
-            # Check if it's a notification
-            if data.get("method") == WS_NOTIFY_STATUS:
-                params = data.get("params", {})
-                _LOGGER.debug(f"Notification received: {params}")
-
-                # The notification carries the same payload as the product's own
-                # state method, so it is read along the same axes.
-                self._store_state(params)
-                self.data["available"] = True
-
-                # Notify entities
-                self.async_set_updated_data(self.data)
-
         except json.JSONDecodeError as err:
             _LOGGER.error(f"JSON decode error: {err}")
+            return
+
+        if not isinstance(data, dict) or data.get("method") != WS_NOTIFY_STATUS:
+            return
+        params = data.get("params")
+        if not isinstance(params, dict):
+            return
+        _LOGGER.debug(f"Notification received: {params}")
+
+        # The notification carries the same payload as the product's own state
+        # method, so it is read along the same axes.
+        self._store_state(params)
+        self._state_received()
+
+        # Notify entities
+        self.async_set_updated_data(self.data)
 
     async def _async_update_data(self) -> dict[str, Any]:
-        """Update data via RPC (fallback if WebSocket fails)."""
-        if self._ws_connected:
-            # If WebSocket is connected, data is updated automatically
-            # But we still check OTA status
+        """Read the state by RPC, unless the WebSocket brought it lately.
+
+        An open socket proves nothing by itself: a device that restarts or loses
+        power sends nothing that would close it, and the values used to freeze
+        with the device still shown as available (#10). Notifications only follow
+        changes, so once the state is WS_STATE_MAX_AGE old it is read by RPC
+        whatever the socket says, through the same copy functions.
+        """
+        if self._ws_connected and self._state_age() < WS_STATE_MAX_AGE:
             await self.async_get_ota_status()
             return self.data
 
-        # Otherwise, fetch data via RPC. Each axis has its own method: asking an
-        # EMS for Thermostat.GetStatus only ever returned -32601, which left it
-        # unavailable with no energy sensor at all.
         try:
-            if self._profile.supports_climate:
-                status = await self._async_rpc_call(RPC_METHOD_GET_STATUS)
-                self._store_thermal(status)
-            if self._profile.supports_energy:
-                energy = await self._async_rpc_call(RPC_METHOD_ENERGY_GET_STATUS)
-                self._store_energy(energy)
-            if self._profile.supports_gateway:
-                gateway = await self._async_rpc_call(RPC_METHOD_GATEWAY_GET_DEVICES)
-                self._store_zigbee(gateway)
-            self.data["available"] = True
-
-            # Check OTA status
-            await self.async_get_ota_status()
-
-            return self.data
-
+            await self._async_read_state()
         except UpdateFailed as err:
-            _LOGGER.error(f"Error during data update: {err}")
+            self._consecutive_errors += 1
+            if self._consecutive_errors < self._max_consecutive_errors:
+                _LOGGER.debug(f"Error during data update: {err}")
+                return self.data
+            if not self._unavailable_logged:
+                _LOGGER.warning(
+                    "%s unavailable after %d failed reads: %s",
+                    self._host,
+                    self._consecutive_errors,
+                    err,
+                )
+                self._unavailable_logged = True
             self.data["available"] = False
             return self.data
+
+        await self.async_get_ota_status()
+        return self.data
+
+    async def _async_read_state(self) -> None:
+        """Read the full state by RPC.
+
+        Each axis has its own method: asking an EMS for Thermostat.GetStatus only
+        ever returned -32601, which left it unavailable with no energy sensor.
+        """
+        if self._profile.supports_climate:
+            status = await self._async_rpc_call(RPC_METHOD_GET_STATUS)
+            self._store_thermal(status)
+        if self._profile.supports_energy:
+            energy = await self._async_rpc_call(RPC_METHOD_ENERGY_GET_STATUS)
+            self._store_energy(energy)
+        if self._profile.supports_gateway:
+            gateway = await self._async_rpc_call(RPC_METHOD_GATEWAY_GET_DEVICES)
+            self._store_zigbee(gateway)
+        self._state_received()
+
+    def _state_received(self) -> None:
+        """Record that a full state was just stored, by RPC or notification."""
+        self._last_state_at = time.monotonic()
+        self._consecutive_errors = 0
+        if self._unavailable_logged:
+            _LOGGER.info("%s is reachable again", self._host)
+            self._unavailable_logged = False
+        self.data["available"] = True
+
+    def _state_age(self) -> float:
+        """Seconds since the last full state, infinite before the first one."""
+        if self._last_state_at is None:
+            return math.inf
+        return time.monotonic() - self._last_state_at
 
     async def async_set_target_temperature(self, temperature: float) -> None:
         """Set the target temperature via RPC."""

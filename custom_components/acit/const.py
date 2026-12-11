@@ -19,8 +19,26 @@ RPC_TIMEOUT: Final = 10
 
 # WebSocket
 WS_ENDPOINT: Final = "/ws"
+# Wait before reopening a lost socket: doubled after each attempt that fails, up
+# to the maximum, and back to the first value after a session that lasted.
 WS_RECONNECT_DELAY: Final = 5
+WS_RECONNECT_MAX_DELAY: Final = 300
+# After this much silence an empty PING is written to the socket. No PONG is
+# expected: /ws takes the control frames itself and has no PING branch, so the
+# firmware never answers one (rpc_notify.c) and a heartbeat would close every
+# healthy socket. The point is the write: a device that restarted no longer knows
+# the connection and answers with a TCP reset, which ends the session at once.
 WS_PING_INTERVAL: Final = 30
+# A notification received on a socket at least this old proves that the device
+# carries a registered client and pushes to it without restarting. Until one has,
+# a session that ends within WS_SUSPECT_WINDOW is not reopened: the EMS restarts
+# while sending its first notification (ACIT_EMS_ThermACEC#16), and reopening
+# would restart it again, in a loop.
+WS_TRUST_AGE: Final = 60
+WS_SUSPECT_WINDOW: Final = 600
+# With the socket open, the state is still read by RPC once it is this old:
+# notifications only follow changes, so a silent socket proves nothing.
+WS_STATE_MAX_AGE: Final = 120
 
 # JSON-RPC Methods
 RPC_METHOD_GET_STATUS: Final = "Thermostat.GetStatus"
