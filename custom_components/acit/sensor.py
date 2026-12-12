@@ -20,7 +20,7 @@ from homeassistant.const import (
     UnitOfPower,
     UnitOfTemperature,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import StateType
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -264,22 +264,36 @@ async def async_setup_entry(
         f"with features: {supported_features}"
     )
 
-    # Create entities based on supported features
-    entities = []
+    # Sensors the device can have, by its announced features
+    candidates: list[ACITSensorEntityDescription] = []
     for description in SENSORS:
-        # Check if the required feature is supported
         if description.required_feature is not None:
             if description.required_feature not in supported_features:
                 _LOGGER.debug(
                     f"Sensor {description.key} skipped (feature {description.required_feature} not supported)"
                 )
                 continue
+        candidates.append(description)
 
-        # Check if data exists
-        if description.exists_fn(coordinator.data):
-            entities.append(ACITSensorEntity(coordinator, entry, description))
+    # A sensor is created once its value shows up, not only if it was there at
+    # setup: the firmware leaves out what it cannot measure at the moment (a meter
+    # that is silent at night, a probe disconnected), and deciding once would leave
+    # that sensor missing until the entry is reloaded. Never created twice.
+    added: set[str] = set()
 
-    async_add_entities(entities)
+    @callback
+    def _add_present_sensors() -> None:
+        new = [
+            ACITSensorEntity(coordinator, entry, description)
+            for description in candidates
+            if description.key not in added and description.exists_fn(coordinator.data)
+        ]
+        if new:
+            added.update(entity.entity_description.key for entity in new)
+            async_add_entities(new)
+
+    _add_present_sensors()
+    entry.async_on_unload(coordinator.async_add_listener(_add_present_sensors))
 
     if coordinator.profile.supports_gateway:
         async_setup_zigbee_entities(
