@@ -15,7 +15,7 @@ model actually has.
 | Announced `model` | Product | Entities |
 | --- | --- | --- |
 | `ACCU_ThermACEC` | 🌡️ **ACCU-ThermACEC** — heat-storage radiator | temperature, setpoint, heating, fan, core charge |
-| `NOS_ThermACEC` | 🌡️ **NOS-ThermACEC** — two-stage convector | temperature, setpoint, heating |
+| `NOS_ThermACEC` | 🌡️ **NOS-ThermACEC** — two-stage convector | temperature, setpoint, heating, covered |
 | `A2_ThermACEC` | 🌡️ **A2-ThermACEC** — KC868-A2 controller (2 relays, RS485, 4G) | temperature, setpoint, heating |
 | `AccuBloc_ThermACEC` | 🔋 **AccuBloc-ThermACEC** *(coming soon)* — industrial heat storage | temperature, setpoint, heating, cooling, fan |
 | `EMS_ThermACEC` | ⚡ **EMS-ThermACEC** *(coming soon)* — energy manager | power, energy import/export, relays |
@@ -88,8 +88,8 @@ The integration uses JSON-RPC 2.0 protocol over HTTP for commands:
 **Endpoint**: `http://<device-ip>/rpc`
 
 **Available Methods**:
-- `Thermostat.GetStatus` - Get current temperature, setpoint, heater level, fan speed
-- `Thermostat.GetConfig` - Get device configuration (model, version, MAC address, limits)
+- `Thermostat.GetStatus` - Get current temperature, setpoint, heater level, fan speed, cover limiter (NOS)
+- `Thermostat.GetConfig` - Get device configuration (model, version, MAC address, limits, heat stages)
 - `Thermostat.SetTargetTemp` - Set temperature setpoint
 
 **Example Request**:
@@ -138,13 +138,27 @@ Devices advertise themselves via mDNS:
 - **Unit**: °C
 - **Update**: Real-time via WebSocket notifications
 
+### Heater level
+- **Type**: `sensor` (diagnostic)
+- **Value**: current heating level, from 0 (off) to the number of heat stages
+- **Attribute** `heat_stages`: the maximum level -- 2 on a NOS, 3 on an ACCU. Level 2 is
+  full power on a NOS but two thirds on an ACCU. Absent with firmware that does not
+  report it.
+
+### Covered (NOS only)
+- **Type**: `binary_sensor`
+- **Class**: `problem`
+- **On**: the convector's air outlet is covered, and it has reduced or cut its heating.
+  The likely reason why it does not heat: uncover it.
+- Created only on a device that has a cover limiter, with firmware that reports it.
+
 ### Thermostat (Climate Entity)
 - **Type**: `climate`
 - **Mode**: Heat (automatic control by device)
 - **Temperature Range**: 5°C - 35°C (configurable on device)
 - **Precision**: 0.1°C
 - **Extra Attributes**:
-  - `heater_level`: Current heating level (0-100)
+  - `heater_level`: Current heating level (0 to `heat_stages`)
   - `fan_speed`: Current fan speed (0-3)
 
 ## 🐛 Troubleshooting

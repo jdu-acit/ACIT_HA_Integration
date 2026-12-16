@@ -40,6 +40,19 @@ class ACITSensorEntityDescription(SensorEntityDescription):
     exists_fn: Callable[[dict[str, Any]], bool] = lambda _: True
     value_fn: Callable[[dict[str, Any]], StateType]
     required_feature: ACITFeature | None = None
+    # Extra attributes, read from the device configuration (Thermostat.GetConfig).
+    attributes_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+
+
+def _heat_stages(device_info: dict[str, Any]) -> dict[str, Any]:
+    """The maximum of the heater level, when the firmware reports it.
+
+    Level 2 is full power on a NOS (2 stages) and two thirds on an ACCU (3 stages):
+    the level alone does not say which. Left out on firmware that does not report it,
+    rather than guessed from the model.
+    """
+    stages = device_info.get("heat_stages")
+    return {"heat_stages": stages} if stages else {}
 
 
 # Definition of all available sensors
@@ -76,6 +89,7 @@ SENSORS: tuple[ACITSensorEntityDescription, ...] = (
         exists_fn=lambda data: data.get("heater_level") is not None,
         value_fn=lambda data: data.get("heater_level"),
         required_feature=ACITFeature.HEATING,
+        attributes_fn=_heat_stages,
     ),
     ACITSensorEntityDescription(
         key="fan_speed",
@@ -345,6 +359,13 @@ class ACITSensorEntity(CoordinatorEntity, SensorEntity):
     def native_value(self) -> StateType:
         """Return the sensor value."""
         return self.entity_description.value_fn(self.coordinator.data)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return the attributes the device configuration gives this sensor."""
+        if self.entity_description.attributes_fn is None:
+            return None
+        return self.entity_description.attributes_fn(self.coordinator.device_info) or None
 
     @property
     def available(self) -> bool:

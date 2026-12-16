@@ -53,6 +53,11 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "cover_limited": {
+        "name": "Recouvert"
+      }
+    },
     "sensor": {
       "temperature": {
         "name": "Température"
@@ -61,7 +66,12 @@
         "name": "Température de consigne"
       },
       "heater_level": {
-        "name": "Niveau de chauffage"
+        "name": "Niveau de chauffage",
+        "state_attributes": {
+          "heat_stages": {
+            "name": "Nombre de niveaux"
+          }
+        }
       },
       "fan_speed": {
         "name": "Vitesse du ventilateur"

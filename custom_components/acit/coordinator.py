@@ -52,12 +52,17 @@ def zigbee_key(ieee: Any) -> str | None:
 
 
 # Fields of the thermal state (Thermostat.GetStatus, and NotifyStatus on a heater).
+#
+# cover_limited is sent only by a device that has a cover limiter (the NOS): the
+# heating is reduced or cut because the air outlet is covered. A device without one
+# leaves it out, and None is not False here -- "no limiter" is not "not covered".
 _THERMAL_FIELDS: tuple[str, ...] = (
     "temperature",
     "target_temperature",
     "heater_level",
     "fan_speed",
     "core_charge_pct",
+    "cover_limited",
 )
 
 # Fields of the energy state (Energy.GetStatus, and NotifyStatus on the EMS). The
@@ -136,6 +141,7 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
             "heater_level": None,
             "fan_speed": None,
             "core_charge_pct": None,
+            "cover_limited": None,
             "power": None,
             "energy_import": None,
             "energy_export": None,
@@ -274,6 +280,10 @@ class ACITThermACECCoordinator(DataUpdateCoordinator):
                 # rather than modes it would reject (ACIT_SmartEnergy#78, rule 2).
                 "operating_modes": config.get("operating_modes", []),
                 "override_minutes": config.get("override_minutes", {}),
+                # Number of heating levels above off: 2 on a NOS, 3 on an ACCU. It is
+                # the maximum of heater_level. Older firmware omits it: None, and the
+                # level is then shown without a maximum rather than with a guessed one.
+                "heat_stages": config.get("heat_stages"),
             }
             _LOGGER.info(f"Device configuration: {self._device_info}")
         except UpdateFailed as err:

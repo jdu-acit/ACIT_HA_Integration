@@ -53,6 +53,11 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "cover_limited": {
+        "name": "Covered"
+      }
+    },
     "sensor": {
       "temperature": {
         "name": "Temperature"
@@ -61,7 +66,12 @@
         "name": "Target temperature"
       },
       "heater_level": {
-        "name": "Heater level"
+        "name": "Heater level",
+        "state_attributes": {
+          "heat_stages": {
+            "name": "Heat stages"
+          }
+        }
       },
       "fan_speed": {
         "name": "Fan speed"
